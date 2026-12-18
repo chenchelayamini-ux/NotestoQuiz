@@ -23,6 +23,7 @@
     "mammoth": "^1.9.0",
     "multer": "^1.4.5-lts.1",
     "pdfjs-dist": "^5.2.133",
+    "sql.js": "^1.17.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {

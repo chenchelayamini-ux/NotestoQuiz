@@ -1,9 +1,99 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+import initSqlJs from 'sql.js';
 import { config } from '../config.js';
 
+const require = createRequire(import.meta.url);
+const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+const SQL = await initSqlJs({ locateFile: () => wasmPath });
+
 let dbInstance = null;
+
+function createSqliteWrapper(rawDb, targetPath) {
+  let inTransaction = false;
+
+  const persist = () => {
+    if (inTransaction || targetPath === ':memory:') return;
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const data = rawDb.export();
+    fs.writeFileSync(targetPath, Buffer.from(data));
+  };
+
+  return {
+    exec(sql) {
+      const upper = sql.trim().toUpperCase();
+      if (upper === 'BEGIN' || upper === 'BEGIN TRANSACTION') {
+        inTransaction = true;
+        rawDb.exec('BEGIN');
+        return;
+      }
+      if (upper === 'COMMIT') {
+        rawDb.exec('COMMIT');
+        inTransaction = false;
+        persist();
+        return;
+      }
+      if (upper === 'ROLLBACK') {
+        try {
+          rawDb.exec('ROLLBACK');
+        } finally {
+          inTransaction = false;
+        }
+        return;
+      }
+      rawDb.exec(sql);
+      if (!upper.startsWith('PRAGMA')) {
+        persist();
+      }
+    },
+
+    prepare(sql) {
+      return {
+        run(...params) {
+          const bound = params.map((p) => (p === undefined ? null : p));
+          const stmt = rawDb.prepare(sql);
+          try {
+            stmt.bind(bound);
+            stmt.step();
+          } finally {
+            stmt.free();
+          }
+          const changes = rawDb.getRowsModified();
+          persist();
+          return { changes };
+        },
+
+        get(...params) {
+          const bound = params.map((p) => (p === undefined ? null : p));
+          const stmt = rawDb.prepare(sql);
+          try {
+            stmt.bind(bound);
+            if (!stmt.step()) return undefined;
+            return stmt.getAsObject();
+          } finally {
+            stmt.free();
+          }
+        },
+
+        all(...params) {
+          const bound = params.map((p) => (p === undefined ? null : p));
+          const stmt = rawDb.prepare(sql);
+          const rows = [];
+          try {
+            stmt.bind(bound);
+            while (stmt.step()) {
+              rows.push(stmt.getAsObject());
+            }
+            return rows;
+          } finally {
+            stmt.free();
+          }
+        },
+      };
+    },
+  };
+}
 
 export function getDb(customPath = null) {
   if (dbInstance && !customPath) {
@@ -11,17 +101,19 @@ export function getDb(customPath = null) {
   }
 
   const targetPath = customPath || config.dbPath;
-  if (targetPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  let rawDb;
+  if (targetPath !== ':memory:' && fs.existsSync(targetPath)) {
+    const fileBuf = fs.readFileSync(targetPath);
+    rawDb = new SQL.Database(fileBuf);
+  } else {
+    if (targetPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    }
+    rawDb = new SQL.Database();
   }
 
-  const db = new DatabaseSync(targetPath);
+  const db = createSqliteWrapper(rawDb, targetPath);
   db.exec('PRAGMA foreign_keys = ON;');
-  try {
-    db.exec('PRAGMA journal_mode = WAL;');
-  } catch {
-    // Fallback to default journal mode on ephemeral/serverless filesystems
-  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS study_sets (

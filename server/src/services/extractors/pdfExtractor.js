@@ -1,5 +1,10 @@
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import { splitTextIntoChunks } from './txtExtractor.js';
+
+if (!globalThis.pdfjsWorker) {
+  globalThis.pdfjsWorker = pdfjsWorker;
+}
 
 export async function extractPdf(buffer) {
   let pdfDoc;

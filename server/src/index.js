@@ -55,8 +55,24 @@ export function createApp() {
       return res.status(400).json({ error: `Upload error: ${err.message}` });
     }
 
-    const status = err.statusCode || err.status || 500;
-    const message = err.message || 'An unexpected server error occurred.';
+    let status = err.statusCode || err.status || 500;
+    let message = err.message || 'An unexpected server error occurred.';
+
+    // Surface clean error details if @google/genai returned a JSON-wrapped ApiError
+    if (typeof message === 'string' && message.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(message);
+        if (parsed?.error?.message) {
+          message = parsed.error.message;
+        }
+        if (parsed?.error?.code && Number.isInteger(parsed.error.code)) {
+          status = parsed.error.code;
+        }
+      } catch {
+        // Keep original message
+      }
+    }
+
     if (status >= 500) {
       console.error('[Server Error]', err);
     }
